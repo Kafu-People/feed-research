@@ -34,6 +34,12 @@ PGPORT_TT=5433
 INGEST_LOG=/var/log/techtrend-ingest.log
 DELIVER_LOG=/var/log/techtrend-deliver.log
 SLACKBOT_LOG=/var/log/techtrend-slackbot.log
+# The object store lives on D:, not in the WSL filesystem. WSL1 keeps its
+# rootfs as ordinary files on C:, and raw HTML grows by roughly 3 GB a week:
+# under /var/lib/minio/data it took C: to 2.7 GB free in eight weeks.
+MINIO_DATA=/mnt/d/techtrend-minio/data
+# docs/development/03-database.md: html_key is kept 90 days, text_key forever.
+HTML_RETENTION_DAYS=90
 # TWO workers, split by stage, because the queue has no aging.
 #
 # `claim` is ORDER BY priority, run_after LIMIT :batch -- so while four or more
@@ -76,8 +82,44 @@ fi
 # Credentials come from .env rather than being repeated here, so the object
 # store and the app cannot drift apart. Loopback only: this port was public on
 # the old host and that is how a stray MinIO console becomes someone's SSH key.
-if curl -sf --max-time 3 http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; then
+minio_live() { curl -sf --max-time 3 http://127.0.0.1:9000/minio/health/live >/dev/null 2>&1; }
+
+# Expire raw HTML after HTML_RETENTION_DAYS. The rule is stored in the data
+# directory, so this only matters on a fresh one -- but it is idempotent, and
+# without it the bucket grows until the disk is full.
+ensure_html_lifecycle() {
+  for _ in $(seq 1 30); do minio_live && break; sleep 1; done
+  (cd "$REPO/backend" && HTML_RETENTION_DAYS=$HTML_RETENTION_DAYS .venv/bin/python - <<'PY'
+import os
+
+from techtrend.platform import blobs
+from techtrend.platform.config import settings
+
+blobs.ensure_bucket()
+blobs._s3().put_bucket_lifecycle_configuration(
+    Bucket=settings().s3_bucket,
+    LifecycleConfiguration={
+        "Rules": [
+            {
+                "ID": "expire-raw-html",
+                "Status": "Enabled",
+                "Filter": {"Prefix": "html/"},
+                "Expiration": {"Days": int(os.environ["HTML_RETENTION_DAYS"])},
+            }
+        ]
+    },
+)
+PY
+  ) && log "minio html lifecycle set to ${HTML_RETENTION_DAYS}d" \
+    || log "minio html lifecycle NOT SET -- raw HTML will grow without bound"
+}
+
+if minio_live; then
   log "minio already up"
+elif pgrep -f "minio server " >/dev/null; then
+  # A slow health check is not a dead server. Starting a second one against
+  # the same data directory is how this host ended up with two.
+  log "minio running but not answering health -- not starting a second"
 elif ! command -v minio >/dev/null; then
   log "minio NOT INSTALLED -- the read stage cannot store article bodies"
 else
@@ -87,12 +129,13 @@ else
     log "minio NOT STARTED -- TT_S3_ACCESS_KEY/TT_S3_SECRET_KEY missing from .env"
   else
     export MINIO_ROOT_USER MINIO_ROOT_PASSWORD
-    mkdir -p /var/lib/minio/data
-    # Stays root: /var/lib/minio/data has always been root-owned.
-    setsid nohup minio server /var/lib/minio/data \
+    mkdir -p "$MINIO_DATA"
+    # Stays root, as it always has; drvfs does not track ownership anyway.
+    setsid nohup minio server "$MINIO_DATA" \
       --address 127.0.0.1:9000 --console-address 127.0.0.1:9001 \
       >/var/log/minio.log 2>&1 </dev/null &
     log "minio starting"
+    ensure_html_lifecycle
   fi
 fi
 
