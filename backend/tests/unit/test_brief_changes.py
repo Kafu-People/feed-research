@@ -36,6 +36,7 @@ def fact(entity: str = "Mindrift", event: str = "pauses new sign-ups", **kw: Any
         "text": "New sign-ups are paused in five countries.",
         "kind": "risk",
         "event_date": date(2026, 12, 22),
+        "says_changed": "reopened",
     }
     return Fact(entity=entity, event=event, **(base | kw))
 
@@ -101,6 +102,53 @@ async def test_an_update_must_say_what_changed(
     judge(monkeypatch, [row])
     out = await Memory([await told()]).classify([fact()], TODAY)
     assert out.quiet and "nothing changed" in out.held[0].reason
+
+
+async def test_a_change_needs_the_report_to_say_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mercor's $60-$90 and $54-$111 were two job lists, not a new rate."""
+    row = {"id": "N1", "verdict": "update", "of": "F1", "was": "$60-$90", "now": "$54-$111"}
+    judge(monkeypatch, [row])
+    old = await told()
+    out = await Memory([old]).classify([fact(says_changed="")], TODAY)
+    assert out.quiet and "nothing shows it changed" in out.held[0].reason
+    assert old.posted_on == date(2026, 12, 15)
+
+    moved = await told(deadline=date(2026, 12, 30))
+    later = fact(says_changed="", deadline=date(2027, 1, 15))
+    assert len((await Memory([moved]).classify([later], TODAY)).updates) == 1
+
+
+def test_an_action_not_told_before_is_proof() -> None:
+    paused = fact("Mercor", "pauses projects", text="Projects are paused.", says_changed="")
+    seen = fact("Mercor", "handles cyberattack", says_changed="")
+    assert brief_memory._proven(seen, paused, "most projects resumed")
+    assert not brief_memory._proven(seen, paused, "projects still paused, 40 affected")
+    assert not brief_memory._proven(seen, paused, "$54-$111 per hour")
+    old = fact("Mistral", "releases Mistral 5", kind="release", says_changed="")
+    new = fact("Mistral", "releases Voxtral 3.1", kind="release", says_changed="")
+    assert brief_memory._proven(new, old, "Voxtral 3.1")
+
+
+def test_the_words_that_tell_of_a_change_must_be_in_the_report() -> None:
+    row = {"entity": "Mercor", "event": "sets pay", "text": "Pays $50."}
+    report = "Mercor pays $54-$111 per hour. It **raised its rate** from $40 to $50."
+    old = fact("Mercor", "posts roles", text="Pays $40.")
+    for said, ok in (
+        ("raised its rate from $40 to $50", True),
+        ("Mercor pays $54-$111 per hour", False),
+        ("cut its rate from $60", False),
+        ("", False),
+    ):
+        got = brief_memory.to_fact(row | {"changed": said}, "t", report)
+        assert got is not None and brief_memory._proven(got, old, "$50") is ok, said
+
+
+def test_the_same_action_in_another_word_is_not_proof() -> None:
+    """Mindrift "paused" sign-ups after we had said it "stopped" them."""
+    old = fact(event="stopped accepting new sign-ups", text="Closed in five countries.")
+    again = fact(says_changed="signups paused from Kenya and Nigeria")
+    assert not brief_memory._proven(again, old, "paused new sign-ups")
+    assert brief_memory._proven(again, old, "sign-ups reopened in Kenya")
 
 
 def test_a_change_of_date_or_word_order_is_not_a_change() -> None:

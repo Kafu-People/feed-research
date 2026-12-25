@@ -77,8 +77,10 @@ weeks. `changes` posts **one** message with only what the reader has not been to
 ```
 
 - **Matching ignores dates**, because they drift: one Mindrift pause was reported under three.
-- **A change needs a later date and a before/after.** Figures differ between sources from one
-  day to the next; that is not news.
+- **A change needs a later date, a before/after, and proof that something happened.** Figures
+  differ between sources from one day to the next; that is not news. Proof is a moved deadline,
+  a quote in which the report tells of a change, or an action not told before ("resumed" after
+  "paused").
 - **Doubt posts.** A "known" verdict that names no real earlier item is treated as new.
 - **Nothing is remembered until the post succeeded**, so a failed day is not lost.
 - **Older than 14 days is not news.** An opening may be up to 60 days old, but only when the

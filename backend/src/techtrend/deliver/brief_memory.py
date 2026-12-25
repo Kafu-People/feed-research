@@ -63,7 +63,9 @@ class Fact:
     deadline: date | None = None
     source: str = ""
     url: str = ""
-    still_open: bool = False  # said by today's report, so never stored
+    # Said by today's report, so never stored.
+    still_open: bool = False
+    says_changed: str = ""  # the words that say so
     vec: list[float] = field(default_factory=list)
     id: int | None = None
     first_seen: date | None = None
@@ -160,7 +162,8 @@ to it, because that date only says when someone looked:
 Return ONLY a JSON array, at most 12 items, events first. [] if none.
 {"entity": "...", "event": "...", "text": "...", "kind": "opening",
  "date": "YYYY-MM-DD", "deadline": null, "source": "...", "url": "",
- "label": "EARLY", "still_open": ""}
+ "label": "EARLY", "still_open": "",
+ "changed": ""}
 
 - entity: the company or platform it happened to. Several: separate by ", ".
   When the report names no company, the job title or the program's name, for
@@ -183,6 +186,10 @@ Return ONLY a JSON array, at most 12 items, events first. [] if none.
 - still_open: for an opening only: the words of the report, copied exactly,
   that say THIS opening still accepts people now, for example "applications
   are still open". "" when the report only says that it was posted.
+- changed: the words of the report, copied exactly, that say something is
+  different from before, for example "raised its rate from $40 to $50" or
+  "reopened sign-ups in Brazil". "" when the report only describes how things
+  are now, such as what a company pays or offers.
 Write ONLY what the report says. Two sentences about one event are one item."""
 
 
@@ -195,11 +202,49 @@ _NO_NAME = re.compile(
 
 
 def _flat(s: str) -> str:
-    return " ".join(re.sub(r"[*_`]", "", s).lower().split())
+    """Words only: a quote loses the links, bold and dashes around it."""
+    s = re.sub(r"<[^|>\s]+\|([^>]*)>", r"\1", s)
+    return " ".join(re.findall(r"[a-z0-9$€%][a-z0-9$€%.,']*(?<![.,'])", s.lower()))
+
+
+def _quote(value: Any, report: str) -> str:
+    """The quoted words, or "" when the report does not contain them."""
+    quote = _flat(str(value or ""))
+    return quote if len(quote) >= 8 and quote in _flat(report) else ""
 
 
 _OPEN = re.compile(r"\b(open|accept\w*|available|hiring|recruit\w*|rolling|ongoing)\b")
 _SHUT = re.compile(r"\b(not|no longer|clos\w*|paus\w*|stopp?\w*|reopen\w*)\b")
+
+
+_CHANGED = re.compile(
+    r"\b(rais(?:ed|es|ing)|cut|cuts|cutting|increas\w+|decreas\w+|reduc\w+|lowered|rose|fell"
+    r"|dropped|doubled|halved|reopen\w*|resum\w+|clos(?:ed|es|ing)|paus(?:e|ed|es|ing)|stopp\w+"
+    r"|stops|ended|ends|extend\w*|expand\w*|postpon\w+|delay\w*|moved|replac\w+|chang(?:ed|es)"
+    r"|updated|switch\w+|suspend\w*|lifted|restored|remov\w+|add(?:ed|s)|approv\w+|reject\w+"
+    r"|dismiss\w*|settl\w+|ruled|acquir\w+|launch(?:ed|es)|releas(?:ed|es)|cancel\w+|withdr\w+"
+    r"|narrow\w+|eliminat\w+|merg(?:ed|es|ing)|relaunch\w*|revamp\w*|redesign\w*|agreed"
+    r"|laid off|shut down|winding down|no longer|previously|formerly)\b"
+)
+
+
+# Different words for one action: "paused" is not news after "stopped".
+_SAME_ACTION = (
+    ("paus", "stop", "clos", "suspen", "shut", "end", "wind", "no long", "cancel", "withd"),
+    ("reopen", "resum", "restor", "lift", "relaunch"),
+    ("settl", "agree"),
+    ("rais", "increas", "rose", "doubl"),
+    ("cut", "decreas", "reduc", "lower", "fell", "drop", "halv"),
+)
+
+
+def _actions(text: str) -> set[str]:
+    """What happened, according to `text`; nothing for a plain description."""
+    found = set()
+    for word in _CHANGED.findall(text.lower()):
+        group = next((g[0] for g in _SAME_ACTION if word.startswith(g)), word[:5])
+        found.add(group)
+    return found
 
 
 def _says_open(value: Any, report: str) -> bool:
@@ -207,9 +252,8 @@ def _says_open(value: Any, report: str) -> bool:
 
     "listings posted as of April 14" was once given as the proof.
     """
-    quote = _flat(str(value or "")).strip(" \"'.")
-    real = len(quote) >= 8 and quote in _flat(report)
-    return real and bool(_OPEN.search(quote)) and not _SHUT.search(quote)
+    quote = _quote(value, report)
+    return bool(quote and _OPEN.search(quote) and not _SHUT.search(quote))
 
 
 def to_fact(d: dict[str, Any], topic: str, report: str) -> Fact | None:
@@ -234,6 +278,7 @@ def to_fact(d: dict[str, Any], topic: str, report: str) -> Fact | None:
         # A link the report does not contain was invented.
         url=url if url.startswith(("https://", "http://")) and url in report else "",
         still_open=_says_open(d.get("still_open"), report),
+        says_changed=_quote(d.get("changed"), report),
     )
 
 
@@ -465,6 +510,8 @@ class Memory:
                 out.held.append(Held(f, "told differently, but no newer date", match))
             elif verdict == "update" and not (_recent(f, today) and _differs(was, now)):
                 out.held.append(Held(f, "told differently, but nothing changed", match))
+            elif verdict == "update" and not _proven(f, match, now):
+                out.held.append(Held(f, "told differently, but nothing shows it changed", match))
             elif verdict == "update" and (twin := self._told_as(f, match)):
                 twin.last_seen = today
                 out.held.append(Held(f, "already told", twin))
@@ -628,13 +675,31 @@ def _differs(was: str, now: str) -> bool:
     return bool(a and b and a != b)
 
 
+def _deadline_moved(f: Fact, old: Fact) -> bool:
+    return bool(f.deadline and old.deadline and f.deadline != old.deadline)
+
+
+def _proven(f: Fact, old: Fact, now: str) -> bool:
+    """Did something happen, or do two reports only describe it differently?
+
+    Mercor's red-team pay "changed" from $60-$90 to $54-$111 on 2026-12-24:
+    two reports had seen two job lists. Proof is a moved deadline, or an
+    action the reader has not been told: "resumed" after "paused".
+    """
+    if _deadline_moved(f, old):
+        return True
+    # A company's next model is news even though "released" was told before.
+    told = set() if f.kind == "release" else _actions(f"{old.event}. {old.text}")
+    return bool(_actions(f"{f.event}. {now}. {f.says_changed}") - told)
+
+
 def _newer(f: Fact, old: Fact) -> bool:
     """Is `f` dated after everything known about `old`?
 
     An undated earlier item is compared with the day it was last told, so an
     old article found late cannot pass for a change.
     """
-    if f.deadline and old.deadline and f.deadline != old.deadline:
+    if _deadline_moved(f, old):
         return True
     if f.event_date is None:
         return False
