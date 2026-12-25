@@ -365,6 +365,13 @@ class Settings(BaseSettings):
     # being posted, and no topic is marked as run. For testing a prompt or a
     # renderer against real output without touching the channel.
     brief_dry_run_dir: str | None = None
+    # How the day's briefs reach the channel.
+    #
+    #   "cards"    one card per topic, full report in its thread, every day.
+    #   "changes"  ONE post with only what is new or changed since the reader
+    #              was last told (deliver/brief_changes.py). Mondays also post
+    #              each topic's card and full report.
+    brief_mode: Literal["cards", "changes"] = "cards"
     # A hard ceiling on grounded searches per day. Grounding is billed per
     # search the model chooses to run -- and the model chooses, not us, so a
     # prompt that provokes ten searches costs ten. This is the stop on a bill

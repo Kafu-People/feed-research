@@ -214,6 +214,39 @@ def brief_dry_run_cmd(
     asyncio.run(_go())
 
 
+@app.command("brief-shadow")
+def brief_shadow_cmd(
+    out: Annotated[str, typer.Option(help="directory for the rendered days")],
+    day: Annotated[list[str] | None, typer.Option(help="YYYY-MM-DD; default: today")] = None,
+    seed: Annotated[str, typer.Option(help="FIRST:LAST days to remember as told")] = "",
+) -> None:
+    """Build the "changes" post from the live channel's reports. Posts nothing.
+
+    Reads Slack, writes files, and needs its own database (*_shadow), so
+    neither the channel nor the live memory is touched.
+    """
+    from datetime import date
+    from pathlib import Path
+
+    from techtrend.deliver import brief_shadow
+    from techtrend.deliver.brief_quality import today_local
+
+    bootstrap()
+    brief_shadow.check_database()
+
+    async def _go() -> None:
+        if seed:
+            first, last = (date.fromisoformat(d) for d in seed.split(":"))
+            typer.echo(f"remembered {await brief_shadow.seed(first, last)} facts from {seed}")
+            if not day:
+                return
+        days = [date.fromisoformat(x) for x in day or []] or [today_local()]
+        async for line in brief_shadow.shadow_days(days, Path(out)):
+            typer.echo(line)
+
+    asyncio.run(_go())
+
+
 @app.command("news-dry-run")
 def news_dry_run_cmd(
     out: Annotated[str, typer.Option(help="directory for the rendered posts")],

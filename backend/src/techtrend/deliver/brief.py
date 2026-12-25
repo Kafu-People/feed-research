@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -116,6 +117,18 @@ async def run(job: queue.Job) -> None:
         return
 
     client = client_for_run()
+    if s.brief_mode == "changes" and not isinstance(client, DryRunClient):
+        if job.payload.get("name"):
+            # Someone asked for this report. The daily post took the topic's
+            # slot, so the guard that stops double posting would refuse it.
+            await _one(client, rows[0].name, rows[0].prompt, guard=False)
+            return
+        from techtrend.deliver import brief_changes
+
+        spent = await brief_changes.run_day(client, rows)
+        telemetry.log.info("brief.run_done", topics=len(rows), searches=spent)
+        return
+
     spent = 0
     for row in rows:
         # The cap is on SEARCHES, not on topics: search is billed per query
@@ -165,6 +178,7 @@ async def _one(
     *,
     heading: str | None = None,
     tell: bool = False,
+    guard: bool = True,
 ) -> int:
     """Research one topic and post it. Returns searches spent.
 
@@ -177,7 +191,7 @@ async def _one(
     person who typed `/techtrend question` IS waiting.
     """
     dry = isinstance(client, DryRunClient)
-    scheduled = heading is None and not dry
+    scheduled = heading is None and not dry and guard
     prev: Any = None
     if scheduled:
         prev = await _claim(name)
@@ -193,9 +207,26 @@ async def _one(
             await _release(name, prev)
 
 
-async def _research_and_post(
-    client: Any, name: str, prompt: str, *, heading: str | None, tell: bool
-) -> tuple[int, bool]:
+@dataclass(frozen=True)
+class Report:
+    """One topic's research, cleaned and past every gate."""
+
+    analysis: str
+    tables: str
+    sources: list[gemini.Source]
+    searches: int
+    incomplete: bool = False
+
+    @property
+    def full(self) -> str:
+        return f"{self.analysis}\n\n{self.tables}".strip()
+
+
+async def _research(
+    client: Any, name: str, prompt: str, *, heading: str | None = None, tell: bool = False
+) -> tuple[int, Report | None]:
+    """(searches spent, the report) -- no report when nothing may be posted."""
+
     async def give_up(why: str) -> None:
         if not tell:
             return
@@ -242,17 +273,17 @@ async def _research_and_post(
     except Exception:  # noqa: BLE001 - one topic, not the watchlist
         telemetry.log.exception("brief.failed", name=name)
         await give_up("That did not work. It has been logged.")
-        return spent, False
+        return spent, None
 
     if not brief.text.strip():
         telemetry.log.info("brief.empty", name=name, searches=spent)
         await give_up("I could not find anything on that.")
-        return spent, False
+        return spent, None
 
     if incomplete and quality.only_question(brief.text):
         telemetry.log.error("brief.question_only", name=name, chars=len(brief.text))
         await give_up("I could not produce a report for that. It has been logged.")
-        return spent, False
+        return spent, None
 
     # THE gate. The model wrote this prose about pages nobody here read, so it
     # is checked before it can reach a channel -- same list, same matcher as
@@ -260,46 +291,64 @@ async def _research_and_post(
     if hit := blocked(searchable(brief.text, None, []), s.block_terms):
         telemetry.log.warning("brief.blocked", name=name, term=hit)
         await give_up("I cannot answer that one.")
-        return spent, False
+        return spent, None
 
     analysis, tables = clean_parts(brief, today, name=name)
     sources = [src for src in brief.sources if not _banned_source(src)]
-    channel = s.slack_brief_channel
+    return spent, Report(
+        analysis=analysis, tables=tables, sources=sources, searches=spent, incomplete=incomplete
+    )
+
+
+async def _post_report(client: Any, name: str, report: Report, today: date) -> list[Block]:
+    """The card and, in its thread, the full report."""
+    channel = settings().slack_brief_channel
     assert channel is not None  # noqa: S101 - narrowed by configured()
+    return await _post_card_and_thread(
+        client,
+        channel,
+        name=name,
+        today=today,
+        analysis=report.analysis,
+        tables=report.tables,
+        searches=report.searches,
+        sources=report.sources,
+        incomplete=report.incomplete,
+    )
+
+
+async def _research_and_post(
+    client: Any, name: str, prompt: str, *, heading: str | None, tell: bool
+) -> tuple[int, bool]:
+    spent, report = await _research(client, name, prompt, heading=heading, tell=tell)
+    if report is None:
+        return spent, False
     if heading is None:
-        blocks = await _post_card_and_thread(
-            client,
-            channel,
-            name=name,
-            today=today,
-            analysis=analysis,
-            tables=tables,
-            searches=spent,
-            sources=sources,
-            incomplete=incomplete,
-        )
+        blocks = await _post_report(client, name, report, quality.today_local())
     else:  # a one-off question: short already, nothing to scroll past
+        channel = settings().slack_brief_channel
+        assert channel is not None  # noqa: S101 - narrowed by configured()
         blocks = await _post_both(
             client,
             channel,
             title=heading,
             label=None,
-            analysis=analysis,
-            tables=tables,
+            analysis=report.analysis,
+            tables=report.tables,
             searches=spent,
-            sources=sources,
-            incomplete=incomplete,
+            sources=report.sources,
+            incomplete=report.incomplete,
         )
     telemetry.log.info(
         "brief.posted",
         name=name,
         searches=spent,
-        sources=len(sources),
-        chars=len(brief.text),
+        sources=len(report.sources),
+        chars=len(report.full),
         # How many blocks it became: a wall of text is one, a structured
         # report is many. The number that says whether the formatting held.
         blocks=len(blocks),
-        incomplete=incomplete,
+        incomplete=report.incomplete,
     )
     return spent, bool(blocks)
 

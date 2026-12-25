@@ -482,7 +482,9 @@ async def _do_run(rest: str) -> tuple[str, list[Block]]:
             title=f"Researching `{name}`",
             body=f"Asking for the full report, newest first.\n> {_short(row.prompt, 280)}",
             note=(
-                "_Posts to this channel in a few minutes -- unless it already posted "
+                "_Posts the full report to this channel in a few minutes._"
+                if settings().brief_mode == "changes"
+                else "_Posts to this channel in a few minutes -- unless it already posted "
                 f"in the last {MIN_GAP_HOURS} hours, in which case nothing new is posted._"
             ),
         ),

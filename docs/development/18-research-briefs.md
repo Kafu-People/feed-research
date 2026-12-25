@@ -62,6 +62,38 @@ the one that runs 30 times a month.
 
 ---
 
+## One post a day: `TT_BRIEF_MODE=changes`
+
+`cards` (the default) posts one card per topic every day. Over 192 cards up to 2026-12-24,
+half said "No major changes" and still listed three points, and one event could return for
+weeks. `changes` posts **one** message with only what the reader has not been told:
+
+```
+ every due topic ─→ report ─→ events (brief_memory.extract)
+                                 │
+                    brief_facts ─┤  compare by who and what, never by date
+                                 ▼
+                 new · changed · known ─→ one post; what was held back is in its thread
+```
+
+- **Matching ignores dates**, because they drift: one Mindrift pause was reported under three.
+- **A change needs a later date and a before/after.** Figures differ between sources from one
+  day to the next; that is not news.
+- **Doubt posts.** A "known" verdict that names no real earlier item is treated as new.
+- **Nothing is remembered until the post succeeded**, so a failed day is not lost.
+- An opening with a deadline comes back once, in its last three days.
+- Mondays also post every topic's card and full report. `/techtrend run <name>` posts one any day.
+- All topics are claimed first and researched three at a time: one at a time took 16 minutes,
+  longer than the 15-minute job lease.
+
+Needs the `brief_facts` table (`alembic upgrade head`).
+
+**Trying it without posting.** `ops/brief-shadow.sh` runs the same code on the reports the live
+bot already posted, at no search cost, and writes `<date>.md` with the new post beside that
+day's cards. It uses its own `*_shadow` database and refuses any other.
+
+---
+
 ## Commands
 
 Only in the briefs channel — Slack offers a slash command in *every* channel, so the handler
@@ -171,6 +203,9 @@ to the **model's own words**:
 | `ai/gemini.py` | `research()` grounded, `write()` ungrounded, the house style |
 | `ai/gemini_client.py` | Gemini as the writer; delegates `judge`/`distill` to Claude |
 | `deliver/brief.py` | the stage: cadences, gates, both posts |
+| `deliver/brief_memory.py` | what was already told; new, changed or known |
+| `deliver/brief_changes.py` | the one-post day (`TT_BRIEF_MODE=changes`) |
+| `deliver/brief_shadow.py` | the same, from live reports, posting nothing |
 | `deliver/commands.py` | `/techtrend` |
 | `deliver/discuss.py` | thread answers |
 | `deliver/socket.py` | Socket Mode dispatch for events and slash commands |

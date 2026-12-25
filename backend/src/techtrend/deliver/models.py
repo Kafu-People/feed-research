@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Date,
     DateTime,
     ForeignKey,
+    Identity,
+    Index,
     Integer,
     PrimaryKeyConstraint,
     Text,
@@ -67,3 +70,31 @@ class DailyDigest(Base):
     posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+class BriefFact(Base):
+    """One event the briefs know about, and when the reader was told.
+
+    Dates are local days in `brief_timezone`: "already told on Tuesday" is a
+    statement about the reader's day, not a UTC instant.
+    """
+
+    __tablename__ = "brief_facts"
+    __table_args__ = (Index("ix_brief_facts_last_seen", "last_seen"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    topic: Mapped[str] = mapped_column(Text, nullable=False)
+    entity: Mapped[str] = mapped_column(Text, nullable=False)
+    event: Mapped[str] = mapped_column(Text, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    label: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    event_date: Mapped[date | None] = mapped_column(Date)
+    deadline: Mapped[date | None] = mapped_column(Date)
+    source: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    url: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    embedding: Mapped[list[float]] = mapped_column(Vector(384), nullable=False)
+    first_seen: Mapped[date] = mapped_column(Date, nullable=False)
+    last_seen: Mapped[date] = mapped_column(Date, nullable=False)
+    posted_on: Mapped[date | None] = mapped_column(Date)
+    reminded_on: Mapped[date | None] = mapped_column(Date)

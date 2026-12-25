@@ -22,6 +22,7 @@ from techtrend.platform.config import settings
 Block = dict[str, Any]
 
 _POST = "https://slack.com/api/chat.postMessage"
+_HISTORY = "https://slack.com/api/conversations.history"
 _REPLIES = "https://slack.com/api/conversations.replies"
 _PERMALINK = "https://slack.com/api/chat.getPermalink"
 _UPDATE = "https://slack.com/api/chat.update"
@@ -171,6 +172,33 @@ class SlackClient:
                 raise queue.FatalError(f"slack: {err}")
             raise queue.RetryableError(f"slack: {err}")
         return list(data.get("messages", []))
+
+    async def history(self, channel: str, oldest: float, latest: float) -> list[dict[str, Any]]:
+        """Top-level messages between two instants, newest first, every page."""
+        out: list[dict[str, Any]] = []
+        cursor = ""
+        async with httpx.AsyncClient(timeout=settings().slack_timeout_s) as c:
+            while True:
+                params = {
+                    "channel": channel,
+                    "oldest": f"{oldest:.6f}",
+                    "latest": f"{latest:.6f}",
+                    "limit": "200",
+                }
+                if cursor:
+                    params["cursor"] = cursor
+                try:
+                    resp = await c.get(_HISTORY, headers=self._headers, params=params)
+                except httpx.HTTPError as e:
+                    raise queue.RetryableError(f"slack unreachable: {e!r}") from e
+                if resp.status_code != httpx.codes.OK:
+                    raise queue.RetryableError(f"slack http {resp.status_code}")
+                data = resp.json()
+                _raise_for(data)
+                out += data.get("messages", [])
+                cursor = (data.get("response_metadata") or {}).get("next_cursor") or ""
+                if not cursor:
+                    return out
 
 
 # Highlighting is a backticked span: Slack renders it in a tinted box, which
