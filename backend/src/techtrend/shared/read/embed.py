@@ -13,6 +13,7 @@ cheap while the corpus is thousands, not millions.
 from __future__ import annotations
 
 import asyncio
+import zlib
 from typing import Protocol
 
 from techtrend.platform.config import settings
@@ -55,7 +56,8 @@ class FakeEmbedder:
         for t in texts:
             v = [0.0] * DIMS
             for w in t.lower().split():
-                v[hash(w) % DIMS] += 1.0
+                # Not hash(): it is salted per process, so tests were flaky.
+                v[zlib.crc32(w.encode()) % DIMS] += 1.0
             norm = sum(x * x for x in v) ** 0.5 or 1.0
             out.append([x / norm for x in v])
         return out

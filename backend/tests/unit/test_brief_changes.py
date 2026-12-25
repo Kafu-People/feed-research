@@ -208,13 +208,73 @@ async def test_nothing_to_compare_costs_no_model_call(monkeypatch: pytest.Monkey
 async def test_history_and_expired_items_are_not_news(monkeypatch: pytest.MonkeyPatch) -> None:
     judge(monkeypatch, [])
     old = fact(entity="Remotasks", event_date=date(2026, 8, 16))
-    opening = fact(entity="HUMXN", kind="opening", event_date=date(2026, 11, 1))
+    day = date(2026, 11, 1)
+    opening = fact(entity="HUMXN", kind="opening", event_date=day, still_open=True)
     expired = fact(entity="Gray Swan", kind="opening", deadline=date(2026, 12, 23))
     memory = Memory()
     out = await memory.classify([old, opening, expired], TODAY)
     assert [f.entity for f in out.new] == ["HUMXN"]
     # Remembered, so tomorrow it is known; but never counted as told.
     assert old in memory.facts and old.posted_on is None
+
+
+async def test_an_old_opening_needs_the_report_to_say_it_is_open() -> None:
+    """Mercor's projects of 2026-11-24 were "new" on 2026-12-24."""
+    posted = date(2026, 11, 24)
+    old = fact("Mercor", "posts 24 projects", kind="opening", event_date=posted)
+    out = await Memory().classify([old], TODAY)
+    assert out.quiet and "does not say it is still open" in out.held[0].reason
+
+    still = fact("Mercor", "posts 24 projects", kind="opening", event_date=posted, still_open=True)
+    assert (await Memory().classify([still], TODAY)).new == [still]
+    ancient = fact(kind="opening", event_date=date(2026, 9, 1), still_open=True)
+    assert (await Memory().classify([ancient], TODAY)).quiet
+
+
+async def test_an_opening_held_as_old_is_told_once_it_is_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    judge(
+        monkeypatch,
+        [
+            {"id": "N1", "verdict": "known", "of": "F1"},
+            {"id": "N2", "verdict": "known", "of": "F1"},
+        ],
+    )
+    posted = date(2026, 11, 24)
+    never = await told(kind="opening", event_date=posted)
+    never.posted_on = None
+    again = [fact(kind="opening", event_date=posted, still_open=True) for _ in range(2)]
+    memory = Memory([never])
+    out = await memory.classify(again, TODAY)
+    assert len(out.new) == 1 and out.new[0] is never and never.posted_on == TODAY
+    assert len(out.held) == 1 and len(memory.facts) == 1
+
+
+def test_still_open_must_be_a_quote_from_the_report() -> None:
+    row = {"entity": "Mercor", "event": "posts projects", "text": "Pays $45.", "kind": "opening"}
+    report = "24 listings posted. **Applications are\nstill open**. Sign-ups are no longer open."
+    for said, ok in (
+        ("Applications are still open", True),
+        ("rolling applications", False),
+        ("24 listings posted", False),
+        ("Sign-ups are no longer open", False),
+    ):
+        got = brief_memory.to_fact(row | {"still_open": said}, "t", report)
+        assert got is not None and got.still_open is ok
+    got = brief_memory.to_fact(row, "t", report)
+    assert got is not None and not got.still_open
+
+
+@pytest.mark.parametrize(
+    "name", ["unnamed", "Unnamed company", "(unknown)", "N/A", "Not specified"]
+)
+def test_a_missing_company_name_is_never_shown(name: str) -> None:
+    row = {"entity": name, "event": "hires senior software engineers", "text": "$80 an hour."}
+    got = brief_memory.to_fact(row, "t", "")
+    assert got is not None and got.entity == "Hires senior software engineers"
+    real = brief_memory.to_fact(row | {"entity": "Unknown Worlds"}, "t", "")
+    assert real is not None and real.entity == "Unknown Worlds"
 
 
 async def test_a_told_opening_comes_back_once_before_it_closes() -> None:

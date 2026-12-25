@@ -37,9 +37,11 @@ from techtrend.shared.read.embed import embed_async
 
 KINDS = ("opening", "risk", "change", "release", "background")
 LABELS = ("EARLY", "SPREADING", "CROWDED")
-# Older than this when first found is history, not news. An opening gets
-# longer: a platform found two months late can still be applied to.
-MAX_AGE_DAYS = {"opening": 60, "risk": 14, "change": 14, "release": 14, "background": 0}
+# Older than this when first found is history, not news.
+MAX_AGE_DAYS = {"opening": 14, "risk": 14, "change": 14, "release": 14, "background": 0}
+# An opening found late can still be applied to, but only when the report says
+# it is still open: a Mercor posting of 2026-11-24 was "new" on 2026-12-24.
+MAX_AGE_STILL_OPEN = 60
 REMIND_DAYS = 3
 JUDGE_BATCH = 12
 # Used only when the model's verdict is missing: near-identical wording about
@@ -61,6 +63,7 @@ class Fact:
     deadline: date | None = None
     source: str = ""
     url: str = ""
+    still_open: bool = False  # said by today's report, so never stored
     vec: list[float] = field(default_factory=list)
     id: int | None = None
     first_seen: date | None = None
@@ -157,9 +160,11 @@ to it, because that date only says when someone looked:
 Return ONLY a JSON array, at most 12 items, events first. [] if none.
 {"entity": "...", "event": "...", "text": "...", "kind": "opening",
  "date": "YYYY-MM-DD", "deadline": null, "source": "...", "url": "",
- "label": "EARLY"}
+ "label": "EARLY", "still_open": ""}
 
 - entity: the company or platform it happened to. Several: separate by ", ".
+  When the report names no company, the job title or the program's name, for
+  example "Senior Software Engineer". Never "unnamed" or "unknown".
 - event: 3 to 8 words naming what happened, with no date and no figures, for
   example "pauses new sign-ups in five countries".
 - text: ONE plain sentence of at most 200 characters with the detail that
@@ -175,13 +180,44 @@ Return ONLY a JSON array, at most 12 items, events first. [] if none.
 - source: the publisher the report names for it, else "".
 - url: copied exactly from the report, else "".
 - label: EARLY, SPREADING or CROWDED if the report gives one, else "".
+- still_open: for an opening only: the words of the report, copied exactly,
+  that say THIS opening still accepts people now, for example "applications
+  are still open". "" when the report only says that it was posted.
 Write ONLY what the report says. Two sentences about one event are one item."""
+
+
+_NO_NAME = re.compile(
+    r"\W*(?:an? |the )?(?:(?:un(?:named|known|specified|disclosed|identified)|anonymous|various"
+    r"|multiple|several)(?: (?:compan(?:y|ies)|employers?|clients?|platforms?|startups?))?"
+    r"|not (?:named|specified|stated|disclosed|given)|none|null|n/?a)\W*",
+    re.I,
+)
+
+
+def _flat(s: str) -> str:
+    return " ".join(re.sub(r"[*_`]", "", s).lower().split())
+
+
+_OPEN = re.compile(r"\b(open|accept\w*|available|hiring|recruit\w*|rolling|ongoing)\b")
+_SHUT = re.compile(r"\b(not|no longer|clos\w*|paus\w*|stopp?\w*|reopen\w*)\b")
+
+
+def _says_open(value: Any, report: str) -> bool:
+    """A quote that is really in the report, and really says "open".
+
+    "listings posted as of April 14" was once given as the proof.
+    """
+    quote = _flat(str(value or "")).strip(" \"'.")
+    real = len(quote) >= 8 and quote in _flat(report)
+    return real and bool(_OPEN.search(quote)) and not _SHUT.search(quote)
 
 
 def to_fact(d: dict[str, Any], topic: str, report: str) -> Fact | None:
     entity, event, text = _str(d.get("entity"), 120), _str(d.get("event"), 120), _str(d.get("text"))
     if not (entity and event and text):
         return None
+    if _NO_NAME.fullmatch(entity):
+        entity = event[0].upper() + event[1:]  # what it is, when nobody is named
     kind = str(d.get("kind") or "").lower()
     label = str(d.get("label") or "").upper()
     url = str(d.get("url") or "").strip()
@@ -197,6 +233,7 @@ def to_fact(d: dict[str, Any], topic: str, report: str) -> Fact | None:
         source=_str(d.get("source"), 60),
         # A link the report does not contain was invented.
         url=url if url.startswith(("https://", "http://")) and url in report else "",
+        still_open=_says_open(d.get("still_open"), report),
     )
 
 
@@ -335,7 +372,9 @@ def cosine(a: list[float], b: list[float]) -> float:
 def is_old(f: Fact, today: date) -> bool:
     if f.event_date is None or (f.deadline and f.deadline >= today):
         return False
-    return f.event_date < today - timedelta(days=MAX_AGE_DAYS[f.kind])
+    late_ok = f.kind == "opening" and f.still_open
+    days = MAX_AGE_STILL_OPEN if late_ok else MAX_AGE_DAYS[f.kind]
+    return f.event_date < today - timedelta(days=days)
 
 
 class Memory:
@@ -413,6 +452,12 @@ class Memory:
                 continue
             landed[nid] = match
             match.last_seen = today
+            if match.posted_on is None and _late_opening(f, today):
+                # Held back as too old before, so the reader never saw it.
+                _move(match, f, today)
+                match.kind, match.label = f.kind, f.label
+                out.new.append(match)
+                continue
             if verdict == "update" and match.posted_on == today:
                 verdict = "known"  # already in today's post
             was, now = (_str((v or {}).get(k), 120) for k in ("was", "now"))
@@ -424,12 +469,7 @@ class Memory:
                 twin.last_seen = today
                 out.held.append(Held(f, "already told", twin))
             elif verdict == "update":
-                match.topic = f.topic
-                match.text, match.posted_on = f.text, today
-                match.event_date = f.event_date
-                match.deadline = f.deadline or match.deadline
-                match.source, match.url = f.source or match.source, f.url or match.url
-                match.vec = f.vec
+                _move(match, f, today)
                 out.updates.append(Update(match, was, now))
             else:
                 out.held.append(Held(f, "already told", match))
@@ -478,7 +518,10 @@ class Memory:
         f.first_seen = f.last_seen = today
         self.facts.append(f)
         if is_old(f, today):
-            out.held.append(Held(f, f"happened on {f.event_date}, too long ago to be news"))
+            why = f"happened on {f.event_date}, too long ago to be news"
+            if f.kind == "opening" and not f.still_open:
+                why = f"opened on {f.event_date}, and the report does not say it is still open"
+            out.held.append(Held(f, why))
             return
         if f.event_date is None and f.kind != "opening":
             # An opening without a date can still be applied to; company news
@@ -546,6 +589,21 @@ def _line(f: Fact) -> str:
     when = f"{f.event_date}" if f.event_date else "no date"
     due = f"; deadline {f.deadline}" if f.deadline else ""
     return f"[{f.entity}] {f.event} -- {f.text} ({when}{due})"
+
+
+def _move(old: Fact, f: Fact, today: date) -> None:
+    """Make the remembered fact say what today's post says."""
+    old.topic = f.topic
+    old.text, old.posted_on = f.text, today
+    old.event_date = f.event_date
+    old.deadline = f.deadline or old.deadline
+    old.source, old.url = f.source or old.source, f.url or old.url
+    old.vec = f.vec
+
+
+def _late_opening(f: Fact, today: date) -> bool:
+    """An opening the report confirms is open, and that may be posted."""
+    return f.kind == "opening" and f.still_open and not is_old(f, today)
 
 
 def _recent(f: Fact, today: date) -> bool:

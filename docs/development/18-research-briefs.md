@@ -81,6 +81,10 @@ weeks. `changes` posts **one** message with only what the reader has not been to
   day to the next; that is not news.
 - **Doubt posts.** A "known" verdict that names no real earlier item is treated as new.
 - **Nothing is remembered until the post succeeded**, so a failed day is not lost.
+- **Older than 14 days is not news.** An opening may be up to 60 days old, but only when the
+  report itself says it is still open; the quote is checked against the report.
+- An opening held back as too old is posted if a later report confirms it is still open.
+- When a report names no company, the post shows the job title.
 - An opening with a deadline comes back once, in its last three days.
 - Mondays also post every topic's card and full report. `/techtrend run <name>` posts one any day.
 - All topics are claimed first and researched three at a time: one at a time took 16 minutes,
