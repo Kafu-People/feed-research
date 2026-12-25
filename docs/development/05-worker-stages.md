@@ -31,8 +31,8 @@ each one fires on its own schedule and none of them blocks the pipeline.
 
 | Stage | Fires | What it does |
 | --- | --- | --- |
-| `hourly` | every hour, 4 min past | One report of the hour's matched stories to `#techtrend-ai` |
-| `notify` | per story | The older per-story card. Unused while `slack_delivery_mode=hourly` |
+| `hourly` | every hour, 4 min past | One report of the hour's matched stories to `#techtrend-ai`. In `editions` mode: one post at each of `edition_hours` (08:00 and 15:00 New York) instead |
+| `notify` | per story | The older per-story card. Only used when `slack_delivery_mode=cards` |
 | `summarize` | hourly | Summaries for cards that have none. Unused in hourly mode |
 | `digest` | 18:00 local | The day's roll-up |
 | `brief` | 09:00 local | The Gemini research watchlist — daily, plus weekly on Monday and monthly on the 1st |

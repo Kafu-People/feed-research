@@ -292,19 +292,23 @@ class Settings(BaseSettings):
     # place to answer and the follow-up's only place to land. That is the
     # trade, stated here so it is not rediscovered as a bug.
     #
-    #   "editions"  three posts a day at edition_hours: one scannable line
+    #   "editions"  a post at each of edition_hours, two a day: one scannable line
     #               per story in the channel, one thread reply per story with
     #               its full summary. Hourly posting was 14-42 posts a day,
     #               overnight included (operator decision 2026-11-17).
     slack_delivery_mode: Literal["cards", "hourly", "editions"] = "hourly"
-    # Local hours (edition_timezone) of the editions. The last is before the
+    # Local hours (edition_timezone) of the editions. Two a day by operator
+    # decision 2026-12-25 (the first and last of the working-hours schedule of
+    # 2026-11-17): fewer posts, and bigger summary batches. The last is before the
     # 16:00 New York digest, so the digest recaps a finished day.
-    edition_hours: list[int] = Field(default_factory=lambda: [8, 12, 15])
+    edition_hours: list[int] = Field(default_factory=lambda: [8, 15])
     edition_timezone: str = "America/New_York"
     # Stories shown in the channel message; every story is in the thread.
     edition_channel_top: int = 8
-    # A story this widely covered and this important posts at once rather
-    # than waiting for the next edition.
+    # When on, a story this widely covered and this important posts at once
+    # rather than waiting for the next edition. Its summary is a live call at
+    # full price. Off by operator decision 2026-12-25: nothing in real time.
+    breaking_enabled: bool = False
     breaking_min_outlets: int = 4
     breaking_min_importance: float = 0.7
     # Ceiling on one report. A quiet hour posts what it has; a burst hour is

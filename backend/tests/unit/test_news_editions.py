@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from techtrend import cli
 from techtrend.deliver import news_format as nf
 from techtrend.deliver import reactions as rx
 from techtrend.deliver.brief import slack_problems
@@ -253,6 +254,102 @@ async def test_breaking_posts_only_wide_important_stories(
     top = [p for p in spy.posts if p["thread_ts"] is None]
     assert len(top) == 1 and top[0]["text"].startswith("⚡ Breaking — 5 outlets")
     assert [r["id"] for r in recorded] == [1]  # recorded, so no edition repeats it
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "queued"), [("cards", 1), ("hourly", 0), ("editions", 0)])
+async def test_only_cards_mode_posts_story_by_story(
+    monkeypatch: pytest.MonkeyPatch, mode: str, queued: int
+) -> None:
+    """Editions mode posted every story in real time until 2026-12-25."""
+    from techtrend.deliver import worker as notify
+    from techtrend.topic import worker
+
+    jobs: list[str] = []
+
+    async def enqueue(stage: str, key: str, *a: Any, **kw: Any) -> None:
+        jobs.append(stage)
+
+    class _Cfg:
+        slack_delivery_mode = mode
+        slack_topic_ids: list[int] = []  # noqa: RUF012
+        slack_post_interval_hours = 1.0
+
+    monkeypatch.setattr(worker, "settings", lambda: _Cfg())
+    monkeypatch.setattr(worker.queue, "enqueue", enqueue)
+    monkeypatch.setattr(notify, "configured", lambda: True)
+    monkeypatch.setattr(notify, "floor_for", lambda tid: 0.6)
+    await worker._maybe_notify(1, 1, [{"score": 0.9, "topic_id": 1}], session=None)  # type: ignore[arg-type]
+    assert jobs == ["notify"] * queued
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("breaking", [False, True])
+async def test_two_editions_a_day_and_no_hourly_tick(
+    monkeypatch: pytest.MonkeyPatch, breaking: bool
+) -> None:
+    from techtrend.platform.config import Settings
+
+    assert Settings.model_fields["edition_hours"].get_default(call_default_factory=True) == [8, 15]
+    keys: list[str] = []
+
+    async def enqueue(stage: str, key: str, *a: Any, **kw: Any) -> None:
+        keys.append(key)
+
+    class _Cfg(_S):
+        slack_post_interval_hours = 1.0
+        hourly_offset_s = 240.0
+        breaking_enabled = breaking
+
+    monkeypatch.setattr(cli, "settings", lambda: _Cfg())
+    monkeypatch.setattr(cli.queue, "enqueue", enqueue)
+    monkeypatch.setattr(cli, "edition_due", lambda: ("edition:x:08", {}))
+    await cli._sweep_hourly()
+    assert len(keys) == 1 + breaking and keys[-1] == "edition:x:08"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tries", "posts"), [(2, 0), (6, 1)])
+async def test_a_very_late_batch_does_not_lose_the_edition(
+    monkeypatch: pytest.MonkeyPatch, tries: int, posts: int
+) -> None:
+    from techtrend.deliver import hourly
+
+    spy, _ = _wire(monkeypatch, [])
+    later: list[dict] = []
+
+    class _Cfg:
+        edition_channel_top = 8
+        ai_batch_max_polls = 2
+        ai_batch_poll_s = 10.0
+
+    class _AI:
+        async def batch_ended(self, batch_id: str) -> bool:
+            return False
+
+    class _Result:
+        def all(self):
+            return [Row(1, "Still running")]
+
+    @contextlib.asynccontextmanager
+    async def scope():
+        class _Sess:
+            async def execute(self, stmt, params=None):
+                return _Result()
+
+        yield _Sess()
+
+    async def enqueue(stage, key, payload, **kw):
+        later.append(payload)
+
+    monkeypatch.setattr(hourly, "settings", lambda: _Cfg())
+    monkeypatch.setattr(hourly, "ai_client", lambda: _AI())
+    monkeypatch.setattr(hourly, "session_scope", scope)
+    monkeypatch.setattr(hourly.queue, "enqueue", enqueue)
+    payload = {"edition": "Morning", "when": "Fri", "story_ids": [1], "tries": tries}
+    await hourly._collect("b1", payload, "C0NEWS")
+    top = [p for p in spy.posts if p["thread_ts"] is None]
+    assert len(top) == posts and len(later) == 1 - posts
 
 
 # ------------------------------------------------------------- the digest

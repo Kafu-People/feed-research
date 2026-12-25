@@ -692,9 +692,11 @@ async def _sweep_hourly() -> None:
     interval_s = max(60.0, settings().slack_post_interval_hours * 3600.0)
     offset_s = min(settings().hourly_offset_s, interval_s / 2)
     bucket = int((time.time() - offset_s) // interval_s)
+    editions = settings().slack_delivery_mode == "editions"
     # In editions mode this hourly job only looks for breaking stories.
-    await queue.enqueue("hourly", f"hourly:{bucket}", priority=PRIORITY_BACKFILL)
-    if settings().slack_delivery_mode == "editions":
+    if not editions or settings().breaking_enabled:
+        await queue.enqueue("hourly", f"hourly:{bucket}", priority=PRIORITY_BACKFILL)
+    if editions:
         if due := edition_due():
             key, payload = due
             await queue.enqueue("hourly", key, payload, priority=PRIORITY_BACKFILL)

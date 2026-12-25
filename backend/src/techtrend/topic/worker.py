@@ -173,9 +173,11 @@ async def _maybe_notify(
 
     if not configured():
         return
-    # In hourly mode the report job reads `matches` itself, so a per-story
-    # notify job would be a queue row that posts nothing.
-    if settings().slack_delivery_mode == "hourly":
+    # Only "cards" posts story by story. The other modes read `matches`
+    # themselves. This used to test for "hourly" alone, so from 2026-11-17 to
+    # 2026-12-25 editions mode still posted every story on its own, and each
+    # edition then found nothing left to post.
+    if settings().slack_delivery_mode != "cards":
         return
     watched = set(settings().slack_topic_ids)
     qualifies = any(

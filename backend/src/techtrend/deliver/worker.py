@@ -74,7 +74,7 @@ def configured() -> bool:
 
 async def run(job: queue.Job) -> None:
     s = settings()
-    if not configured():
+    if not configured() or s.slack_delivery_mode != "cards":
         return  # switched off since the job was enqueued: a no-op, not a failure
 
     story_id = job.payload["story_id"]

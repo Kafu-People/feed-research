@@ -275,7 +275,7 @@ async def run(job: queue.Job) -> None:
     if s.slack_delivery_mode == "editions":
         if job.payload.get("edition"):
             await _edition(job.payload, channel)
-        else:
+        elif s.breaking_enabled:
             await _breaking(channel)  # the hourly tick, in editions mode
         return
 
@@ -303,6 +303,19 @@ async def run(job: queue.Job) -> None:
     telemetry.log.info("hourly.posted", ts=ts, stories=len(keep), channel=channel)
 
 
+# Times `ai_batch_max_polls`: two hours at the defaults.
+EDITION_PATIENCE = 3
+
+
+async def _collect_later(batch_id: str, payload: dict[str, Any], tries: int) -> None:
+    await queue.enqueue(
+        "hourly",
+        f"hourly:collect:{batch_id}:{tries}",
+        {**payload, "tries": tries},
+        delay_s=settings().ai_batch_poll_s * 6,
+    )
+
+
 async def _collect(batch_id: str, payload: dict[str, Any], channel: str) -> None:
     """Finish a report whose batch outlived the poll.
 
@@ -314,27 +327,30 @@ async def _collect(batch_id: str, payload: dict[str, Any], channel: str) -> None
     already been paid for was one delay away from dead-lettering.
     """
     s = settings()
-    if not await ai_client().batch_ended(batch_id):
+    edition = bool(payload.get("edition"))
+    summaries: dict[int, str | None] = {}
+    if await ai_client().batch_ended(batch_id):
+        summaries = await ai_client().read_batch(batch_id)
+    else:
         tries = int(payload.get("tries", 1))
-        if tries >= s.ai_batch_max_polls:
+        # An edition is half a day of news: it waits longer, and then goes out
+        # as headlines. Giving up on it would lose every story in it.
+        late = tries >= s.ai_batch_max_polls * (EDITION_PATIENCE if edition else 1)
+        if late:
             telemetry.log.warning("hourly.batch_abandoned", batch_id=batch_id, tries=tries)
+        if late and not edition:
             return
-        await queue.enqueue(
-            "hourly",
-            f"hourly:collect:{batch_id}:{tries + 1}",
-            {**payload, "tries": tries + 1},
-            delay_s=s.ai_batch_poll_s * 6,
-        )
-        return
+        if not late:
+            await _collect_later(batch_id, payload, tries + 1)
+            return
 
-    summaries = await ai_client().read_batch(batch_id)
     ids = [int(i) for i in payload.get("story_ids", [])]
     async with session_scope() as sess:
         rows = list((await sess.execute(_BY_IDS, {"ids": ids})).all())
     if not rows:
         telemetry.log.info("hourly.collect_empty", batch_id=batch_id)
         return
-    if payload.get("edition"):
+    if edition:
         await _post_edition(rows, summaries, payload, channel)
         return
     since = datetime.fromisoformat(str(payload["since"]))
