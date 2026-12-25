@@ -148,14 +148,15 @@ class Settings(BaseSettings):
     # and ANTHROPIC_API_KEY holds this project's gateway token instead. Unset =
     # api.anthropic.com. Same unprefixed name the SDK reads, for the same reason.
     anthropic_base_url: str | None = Field(default=None, validation_alias="ANTHROPIC_BASE_URL")
-    # Every stage runs on Haiku 4.5 by user decision (2026-09-02). Each model
+    # Every stage runs on Haiku by user decision (2026-09-02): 5.5 since
+    # 2026-12-25, a tenth of the price of 4.5. Each model
     # setting is still separate, so one stage can be promoted without moving
     # the rest -- `_effort_kwargs` and `_max_tokens` in ai/claude.py absorb
     # the call-shape differences between the families either way.
-    ai_model: str = "claude-haiku-4-5"
+    ai_model: str = "claude-haiku-5-5"
     # Distill is expansion, not judgment, and the user is WAITING (~2s budget).
     # Haiku is fast and cheap and good at it; judging quality stays on ai_model.
-    ai_distill_model: str = "claude-haiku-4-5"
+    ai_distill_model: str = "claude-haiku-5-5"
     # Summarising runs once per posted story, and it is the most-read output
     # the system produces -- every reader in the channel sees it.
     # Measured 2026-09-01 on live articles against the student-readability
@@ -165,7 +166,7 @@ class Settings(BaseSettings):
     # 7x, and as of 2026-09-07 the user has settled it: summaries are Haiku,
     # full stop. `_require_haiku_summaries_and_no_opus` below makes anything
     # else fail at boot, so this is no longer a one-line switch.
-    ai_summary_model: str = "claude-haiku-4-5"
+    ai_summary_model: str = "claude-haiku-5-5"
     # Rewriting, not reasoning: the thinking budget buys nothing here, and on
     # Opus it is on by default until told otherwise.
     ai_summary_effort: Effort = "low"
@@ -173,10 +174,22 @@ class Settings(BaseSettings):
     # article does not state outright, and the failure we care about -- a
     # confident answer from memory rather than from the text -- is what a
     # weaker model does more often. ~$0.012/question, ~$7/month at 20/day.
-    ai_answer_model: str = "claude-haiku-4-5"
+    ai_answer_model: str = "claude-haiku-5-5"
     ai_answer_effort: Effort = "medium"
-    ai_judge_effort: Effort = "medium"
+    # Thinking is billed as output; the facts are in front of the model.
+    ai_judge_effort: Effort = "low"
     ai_distill_effort: Effort = "low"
+    # Score a story only once it matches somebody's topic. About half match
+    # nothing, so nobody could be shown them: on 2026-12-16 that was 429 of
+    # 851 stories. False scores everything, as before 2026-12-25.
+    judge_matched_only: bool = True
+    # Spending stops here (USD per UTC day; 0 = no limit). Judging stops at its
+    # share, so a busy news day cannot cost the day's briefs. See ai/spend.py.
+    ai_daily_budget_usd: float = 3.0
+    ai_judge_budget_share: float = 0.6
+    # Which Claude model the gateway answers Gemini requests with, for the
+    # cost table only. Empty = Google is really paid.
+    gemini_billed_as: str = ""
     ai_batch_enabled: bool = True
     ai_interactive_priority_max: int = 50
     ai_fake: bool = False
@@ -467,9 +480,9 @@ class Settings(BaseSettings):
     # roughly seven digests, so this is sized above digest_max_stories -- but
     # a roundup of 400 headlines is not a roundup either.
     weekly_max_stories: int = 150
-    ai_weekly_model: str = "claude-haiku-4-5"
+    ai_weekly_model: str = "claude-haiku-5-5"
     ai_weekly_effort: Effort = "medium"
-    ai_digest_model: str = "claude-haiku-4-5"
+    ai_digest_model: str = "claude-haiku-5-5"
     ai_digest_effort: Effort = "medium"
 
     # Socket Mode app-level token (xapp-, scope connections:write). Without it

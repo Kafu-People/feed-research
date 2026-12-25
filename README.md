@@ -86,12 +86,12 @@ continuously against ~90 real sources, and both Slack surfaces are live.
 | Sources crawled | 87 sites, 99 feeds |
 | Corpus | ~19,000 articles |
 | Topics | 17 keyword topics, plus a user-managed research watchlist |
-| Worker stages | 11 of 13 enabled (`judge` and `feedback` are off — see below) |
+| Worker stages | 12 of 13 enabled (`feedback` is off — see below) |
 
-**Two things are deliberately switched off.** `judge` is the AI scoring pass; it has a
-backlog of ~17,000 jobs and costs real money per story, so it is left out of the worker's
-stage list. `feedback` belongs to personalisation, which was removed when the product moved
-to a single shared board.
+**One thing is deliberately switched off.** `feedback` belongs to personalisation, which was
+removed when the product moved to a single shared board. `judge`, the AI scoring pass, runs
+only for stories that match a topic and stops at a daily limit
+([cost](docs/architecture/13-cost.md)).
 
 Full plan and history: [docs/development/17-milestones.md](docs/development/17-milestones.md).
 

@@ -19,6 +19,7 @@ from typing import Any
 
 from sqlalchemy import text
 
+from techtrend.ai import spend
 from techtrend.ai.client import client
 from techtrend.platform import blobs, queue, telemetry
 from techtrend.platform.config import settings
@@ -102,6 +103,12 @@ async def run(job: queue.Job) -> None:
             prior = []
     if not articles:
         raise queue.RetryableError("story has no articles yet")
+
+    if not await spend.within_budget(settings().ai_judge_budget_share):
+        # Left unjudged: it can still be posted, ranked on its sources alone,
+        # and the day's briefs keep their share of the budget.
+        telemetry.log.warning("judge.budget_reached", story_id=story_id)
+        return
 
     bodies = await asyncio.gather(*(asyncio.to_thread(_body, a.text_key) for a in articles))
     sources_text = _render_sources(articles, bodies)

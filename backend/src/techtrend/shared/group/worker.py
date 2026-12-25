@@ -134,13 +134,16 @@ async def run(job: queue.Job) -> None:
         # Same transaction: downstream jobs exist iff the grouping committed.
         # Match is enqueued directly, not only via judge -- judging is optional
         # (a paid upgrade), and an unjudged story must still reach dashboards.
-        await queue.enqueue(
-            "judge",
-            f"judge:story:{story_id}",
-            {"story_id": story_id},
-            priority=10 if art.tier == "A" else 100,
-            session=s,
-        )
+        # By default the match stage asks for the judging, once it knows that
+        # somebody follows the subject.
+        if not settings().judge_matched_only:
+            await queue.enqueue(
+                "judge",
+                f"judge:story:{story_id}",
+                {"story_id": story_id},
+                priority=10 if art.tier == "A" else 100,
+                session=s,
+            )
         await queue.enqueue("match", f"match:story:{story_id}", {"story_id": story_id}, session=s)
     telemetry.log.info("group.done", article_id=art.id, story_id=story_id, merged=best is not None)
 

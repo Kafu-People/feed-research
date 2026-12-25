@@ -156,8 +156,21 @@ async def run(job: queue.Job) -> None:
             # either both land or neither does. The notify stage re-checks the
             # floor at run time, so this is a coarse gate, not the decision.
             await _maybe_notify(story_id, row.source_count, rows, session=s)
+            if settings().judge_matched_only:
+                await _ask_judge(story_id, session=s)
     telemetry.log.info(
         "match.done", story_id=story_id, candidates=len(candidate_ids), matched=len(rows)
+    )
+
+
+async def _ask_judge(story_id: int, *, session: AsyncSession, priority: int = 100) -> None:
+    """Have the story scored. A no-op when it already is, or is queued."""
+    await queue.enqueue(
+        "judge",
+        f"judge:story:{story_id}",
+        {"story_id": story_id},
+        priority=priority,
+        session=session,
     )
 
 
@@ -256,4 +269,8 @@ async def _backfill_topic(topic_id: int) -> None:
         async with session_scope() as s:
             for params in rows:
                 await s.execute(_UPSERT, params)
+                if settings().judge_matched_only:
+                    # Nobody followed this subject before, so it may never
+                    # have been scored, and an unscored story is not shown.
+                    await _ask_judge(params["story_id"], session=s, priority=200)
     telemetry.log.info("match.topic_backfill", topic_id=topic_id, matched=len(rows))

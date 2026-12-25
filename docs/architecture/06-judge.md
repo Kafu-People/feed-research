@@ -28,6 +28,11 @@ claim is computed.**
 **This is the biggest lever on running cost in the whole system.** It is the reason
 [Group](05-group.md) must be right, and half of why nothing expensive scales with users.
 
+**Only stories that match a topic are judged** (`TT_JUDGE_MATCHED_ONLY`, since
+2026-12-25). [Match](07-match.md) runs first and asks for the judging. About half of all
+stories match no topic, so nobody could ever have been shown their score. A new topic asks
+for the stories it finds in the last 30 days.
+
 ---
 
 ## What it returns

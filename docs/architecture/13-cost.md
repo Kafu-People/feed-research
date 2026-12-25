@@ -56,6 +56,18 @@ The matching operation is bound to **distinct interests**, which saturate, rathe
 
 → [Match](07-match.md)
 
+### 3. Judge only what somebody follows, and stop at a daily limit
+
+Added 2026-12-25, after the account ran dry twice in a week.
+
+- Every stage runs on Haiku 5.5. On the same 20 stories, judging and summarising cost
+  $0.023, against $0.135 on Haiku 4.5.
+- Stories that match no topic are not judged.
+- Every call is counted in `ai_usage`, per day, stage and model: `techtrend ai-cost`.
+- Spending stops at `TT_AI_DAILY_BUDGET_USD` (3.0) per UTC day. Judging stops earlier, at
+  60% of it, so a busy news day cannot cost the day's briefs. At the limit, news is posted
+  without summaries and briefs are not written.
+
 **That's the whole business case.** Both are architectural decisions made early; neither
 can be retrofitted cheaply.
 

@@ -26,7 +26,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
+import structlog
 
+from techtrend.ai import spend
 from techtrend.platform.config import settings
 from techtrend.platform.telemetry import log
 
@@ -197,6 +199,29 @@ class Brief:
         return len(self.queries)
 
 
+async def _check_budget() -> None:
+    try:
+        await spend.check()
+    except spend.BudgetReached as e:
+        raise Depleted(str(e)) from e  # callers already stop, and say so
+
+
+async def _count(
+    payload: dict[str, Any], model: str, *, stage: str = "", searches: int = 0
+) -> None:
+    usage = payload.get("usageMetadata") or {}
+    # The worker binds the job's stage to the log context.
+    name = stage or str(structlog.contextvars.get_contextvars().get("stage") or "other")
+    out = int(usage.get("candidatesTokenCount") or 0) + int(usage.get("thoughtsTokenCount") or 0)
+    await spend.record(
+        name,
+        spend.billed_model(model, str(payload.get("modelVersion") or "")),
+        int(usage.get("promptTokenCount") or 0),
+        out,
+        searches=searches,
+    )
+
+
 async def research(prompt: str) -> Brief:
     """One grounded question in, one answer plus its sources out.
 
@@ -226,6 +251,7 @@ async def write(system: str, user: str, *, model: str | None = None) -> tuple[st
     s = settings()
     if s.gemini_api_key is None:
         raise NotConfigured("GEMINI_API_KEY is not set")
+    await _check_budget()
     body = {
         "contents": [{"parts": [{"text": user}]}],
         "systemInstruction": {"parts": [{"text": system}]},
@@ -253,6 +279,7 @@ async def write(system: str, user: str, *, model: str | None = None) -> tuple[st
         raise Transient(f"gemini {r.status_code}: {r.text[:200]}")
     r.raise_for_status()
     payload = r.json()
+    await _count(payload, model or s.gemini_model)
     cands = payload.get("candidates") or []
     if not cands:
         log.warning("gemini.no_candidate", feedback=payload.get("promptFeedback"))
@@ -272,6 +299,7 @@ async def _ask(prompt: str, model: str) -> Brief:
     if s.gemini_api_key is None:
         raise NotConfigured("GEMINI_API_KEY is not set")
 
+    await _check_budget()
     body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "systemInstruction": {"parts": [{"text": _STYLE}]},
@@ -307,7 +335,10 @@ async def _ask(prompt: str, model: str) -> Brief:
     if r.status_code >= 500:
         raise Transient(f"gemini {r.status_code}: {r.text[:200]}")
     r.raise_for_status()
-    return _parse(r.json())
+    payload = r.json()
+    brief = _parse(payload)
+    await _count(payload, model, stage="research", searches=brief.searches)
+    return brief
 
 
 def _parse(payload: dict[str, Any]) -> Brief:

@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import anthropic
 
+from techtrend.ai import spend
 from techtrend.ai.schemas import JudgeResult, TopicDraft
 from techtrend.platform.config import settings
 from techtrend.platform.telemetry import AI_TOKENS, log
@@ -49,8 +50,10 @@ class Refused(Exception):
         self.category = category
 
 
-def _is_haiku(model: str) -> bool:
-    return "haiku" in model
+def _no_thinking(model: str) -> bool:
+    """Haiku 4.5 and older. Haiku 5.5 thinks by default and takes `effort`,
+    so it needs the same call shape as the larger models."""
+    return "haiku-4" in model or "haiku-3" in model
 
 
 def _effort_kwargs(model: str, effort: str) -> dict[str, Any]:
@@ -64,7 +67,7 @@ def _effort_kwargs(model: str, effort: str) -> dict[str, Any]:
     # `create`/`parse`, and mypy cannot match a `dict[str, object]` against
     # any overload -- it produced 47 of the 70 errors CI was failing on, one
     # per candidate parameter, at every call site.
-    return {} if _is_haiku(model) else {"output_config": {"effort": effort}}
+    return {} if _no_thinking(model) else {"output_config": {"effort": effort}}
 
 
 def _max_tokens(model: str, *, plain: int, thinking: int) -> int:
@@ -75,7 +78,7 @@ def _max_tokens(model: str, *, plain: int, thinking: int) -> int:
     array -- which reads to the caller as a model that declined. Hence two
     numbers: what the text needs, and what the text plus thinking needs.
     """
-    return plain if _is_haiku(model) else thinking
+    return plain if _no_thinking(model) else thinking
 
 
 # Anthropic will not cache a prefix below this many tokens: 4096 on Haiku 4.5,
@@ -115,7 +118,7 @@ class ClaudeClient:
         if resp.stop_reason == "refusal":
             cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
             raise Refused(cat)
-        _observe("judge", resp.usage, model=s.ai_model, effort=s.ai_judge_effort)
+        await _observe("judge", resp.usage, model=s.ai_model, effort=s.ai_judge_effort)
         return cast("JudgeResult", resp.parsed_output)
 
     async def answer(self, question: str, title: str, body: str, thread: str) -> str:
@@ -146,7 +149,7 @@ class ClaudeClient:
         if resp.stop_reason == "refusal":
             cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
             raise Refused(cat)
-        _observe("answer", resp.usage, model=s.ai_answer_model, effort=s.ai_answer_effort)
+        await _observe("answer", resp.usage, model=s.ai_answer_model, effort=s.ai_answer_effort)
         text = "".join(b.text for b in resp.content if b.type == "text").strip()
         return text or "I could not produce an answer for that one."
 
@@ -169,7 +172,9 @@ class ClaudeClient:
         if resp.stop_reason == "refusal":
             cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
             raise Refused(cat)
-        _observe("summarize", resp.usage, model=s.ai_summary_model, effort=s.ai_summary_effort)
+        await _observe(
+            "summarize", resp.usage, model=s.ai_summary_model, effort=s.ai_summary_effort
+        )
 
         text = "".join(b.text for b in resp.content if b.type == "text").strip()
         # The prompt's own escape hatch for boilerplate that survived extraction.
@@ -191,6 +196,7 @@ class ClaudeClient:
         errored; the caller leaves it unsummarised and it is picked up by the
         next run, because `summary_ts` is still NULL.
         """
+        await spend.check()
         s = settings()
         requests: list[Any] = [
             {
@@ -252,7 +258,13 @@ class ClaudeClient:
             if msg.stop_reason == "refusal":
                 out[sid] = None
                 continue
-            _observe("summarize", msg.usage, model=s.ai_summary_model, effort=s.ai_summary_effort)
+            await _observe(
+                "summarize",
+                msg.usage,
+                model=s.ai_summary_model,
+                effort=s.ai_summary_effort,
+                batch=True,
+            )
             text = "".join(b.text for b in msg.content if b.type == "text").strip()
             # The prompt's own escape hatch, same as the live path.
             out[sid] = None if not text or text.rstrip(".") == "SKIP" else text
@@ -276,7 +288,7 @@ class ClaudeClient:
         if resp.stop_reason == "refusal":
             cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
             raise Refused(cat)
-        _observe("digest", resp.usage, model=s.ai_digest_model, effort=s.ai_digest_effort)
+        await _observe("digest", resp.usage, model=s.ai_digest_model, effort=s.ai_digest_effort)
         return "".join(b.text for b in resp.content if b.type == "text").strip()
 
     async def weekly(self, headlines: str) -> str:
@@ -297,7 +309,7 @@ class ClaudeClient:
         if resp.stop_reason == "refusal":
             cat = getattr(resp.stop_details, "category", None) if resp.stop_details else None
             raise Refused(cat)
-        _observe("weekly", resp.usage, model=s.ai_weekly_model, effort=s.ai_weekly_effort)
+        await _observe("weekly", resp.usage, model=s.ai_weekly_model, effort=s.ai_weekly_effort)
         return "".join(b.text for b in resp.content if b.type == "text").strip()
 
     async def distill(self, sentence: str) -> TopicDraft:
@@ -312,7 +324,7 @@ class ClaudeClient:
         )
         if resp.stop_reason == "refusal":
             raise Refused(None)
-        _observe("distill", resp.usage, model=s.ai_distill_model)
+        await _observe("distill", resp.usage, model=s.ai_distill_model)
         return cast("TopicDraft", resp.parsed_output)
 
 
@@ -328,7 +340,9 @@ def _render_judge(title: str, body: str, kw: dict[str, object]) -> str:
 # Opus constant, so a call site that forgot the argument would log a model
 # the request never used -- and Opus is banned here, which makes that log
 # line worse than useless.
-def _observe(stage: str, usage: object, *, model: str, effort: str = "-") -> None:
+async def _observe(
+    stage: str, usage: object, *, model: str, effort: str = "-", batch: bool = False
+) -> None:
     for field in (
         "input_tokens",
         "output_tokens",
@@ -347,4 +361,13 @@ def _observe(stage: str, usage: object, *, model: str, effort: str = "-") -> Non
         # setting -- which reads as a bug in whichever stage you are debugging.
         effort=effort,
         cache_read=getattr(usage, "cache_read_input_tokens", 0),
+    )
+    # Caching is never used here (see HAIKU_CACHE_MIN_TOKENS), so these two
+    # are the whole bill.
+    await spend.record(
+        stage,
+        model,
+        int(getattr(usage, "input_tokens", 0) or 0),
+        int(getattr(usage, "output_tokens", 0) or 0),
+        batch=batch,
     )

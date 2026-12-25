@@ -178,6 +178,36 @@ def seed_sites_cmd() -> None:
     typer.echo(f"sites={out['sites']} endpoints={out['endpoints']}")
 
 
+@app.command("ai-cost")
+def ai_cost_cmd(days: Annotated[int, typer.Option(help="days back, today included")] = 7) -> None:
+    """What the AI calls cost, per day and stage (UTC days)."""
+    bootstrap()
+
+    async def _go() -> None:
+        from sqlalchemy import text
+
+        from techtrend.platform.db import session_scope
+
+        q = text("""
+            SELECT day, stage, model, calls, input_tokens, output_tokens, searches, cost_usd
+              FROM ai_usage WHERE day > (now() AT TIME ZONE 'utc')::date - CAST(:n AS int)
+             ORDER BY day, cost_usd DESC
+        """)
+        async with session_scope() as s:
+            rows = (await s.execute(q, {"n": days})).all()
+        for day in sorted({r.day for r in rows}):
+            today = [r for r in rows if r.day == day]
+            typer.echo(f"{day}  ${sum(r.cost_usd for r in today):.2f}")
+            for r in today:
+                typer.echo(
+                    f"  {r.stage:<12} {r.model:<18} {r.calls:>5} calls "
+                    f"{r.input_tokens:>9,} in {r.output_tokens:>8,} out "
+                    f"{r.searches:>3} searches  ${r.cost_usd:.3f}"
+                )
+
+    asyncio.run(_go())
+
+
 @app.command("brief-dry-run")
 def brief_dry_run_cmd(
     out: Annotated[str, typer.Option(help="directory for the rendered posts")],
